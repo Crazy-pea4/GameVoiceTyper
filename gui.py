@@ -50,6 +50,7 @@ class SettingsWindow:
         self.config = load_config(self.config_path)
         self._commands: queue.Queue[str] = queue.Queue()
         self._quitting = False
+        self._hidden_hint_shown = False
         self._tray = None
 
         self.root = tk.Tk()
@@ -504,6 +505,12 @@ class SettingsWindow:
 
     def hide(self) -> None:
         self.root.withdraw()
+        if not self._hidden_hint_shown:
+            self._hidden_hint_shown = True
+            try:
+                self._tray.notify("仍在后台运行，双击托盘图标可以重新打开设置。", "GameVoiceTyper")
+            except Exception:
+                pass
 
     def quit(self) -> None:
         if self._quitting:
@@ -521,14 +528,13 @@ class SettingsWindow:
             on_open_settings=lambda: self._commands.put("show"),
             log_path=log_directory(self.config_path.parent) / "GameVoiceTyper.log",
         )
-
-        def run_tray() -> None:
-            try:
-                self._tray.run()
-            except Exception:
-                logger.exception("托盘图标启动失败，程序仍会以窗口方式运行")
-
-        threading.Thread(target=run_tray, name="tray", daemon=True).start()
+        try:
+            # run_detached() is the supported way to share the process with
+            # another main loop (Tk here). It must be called from this thread.
+            self._tray.run_detached()
+        except Exception:
+            logger.warning("托盘改为独立线程运行", exc_info=True)
+            threading.Thread(target=self._tray.run, name="tray", daemon=True).start()
 
     def run(self, start_hidden: bool = False) -> None:
         if start_hidden:
