@@ -1,0 +1,130 @@
+app:
+  fallback_game: generic
+  # true: 未匹配 window_titles 时不上屏；false: 使用 generic 映射。
+  restrict_to_known_games: false
+
+audio:
+  # null 使用 Windows 默认录音设备，也可填写 sounddevice 设备序号。
+  device: null
+  sample_rate: 16000
+  channels: 1
+  chunk_ms: 50
+  max_recording_seconds: 30
+
+asr:
+  provider: aliyun
+  # 可选 fun-asr-realtime 或 paraformer-realtime-v2。
+  model: fun-asr-realtime
+  # 推荐只使用环境变量，避免把密钥提交到仓库。
+  api_key_env: DASHSCOPE_API_KEY
+  api_key: ""
+  region: cn-beijing
+  workspace: ""
+  vocabulary_id: ""
+  # fun-asr-realtime 建议单语种；paraformer-realtime-v2 可改为 [zh, en]。
+  language_hints: [zh]
+  # 附加模型参数将原样传给 DashScope，例如：
+  # parameters:
+  #   max_sentence_silence: 500
+  parameters: {}
+  final_result_timeout_seconds: 5.0
+
+hotkeys:
+  # 鼠标侧键 X2（前进）= 队内；X1（后退）= 全体。
+  team: x2
+  all: x1
+  min_hold_seconds: 0.3
+
+macro:
+  key_hold_ms: [10, 20]
+  step_delay_ms: [35, 75]
+  paste_hotkey: ctrl+v
+
+games:
+  league_of_legends:
+    window_titles:
+      - League of Legends
+      - 英雄联盟
+    channels:
+      team:
+        open_chat: enter
+        send_key: enter
+        prefix: ""
+        suffix: ""
+      all:
+        open_chat: shift+enter
+        send_key: enter
+        prefix: ""
+        suffix: ""
+
+  cs2:
+    window_titles:
+      - Counter-Strike 2
+      - CS2
+    channels:
+      team:
+        open_chat: u
+        send_key: enter
+        prefix: ""
+        suffix: ""
+      all:
+        open_chat: y
+        send_key: enter
+        prefix: ""
+        suffix: ""
+
+  dota2:
+    window_titles:
+      - Dota 2
+      - DOTA 2
+    channels:
+      team:
+        open_chat: enter
+        send_key: enter
+        prefix: ""
+        suffix: ""
+      all:
+        open_chat: shift+enter
+        send_key: enter
+        prefix: ""
+        suffix: ""
+
+  overwatch:
+    # 单一路径实验适配：不选择、不切换聊天频道。
+    # X2 与 X1 均只执行 Enter -> Ctrl+V -> Enter。
+    window_titles:
+      - Overwatch
+      - 守望先锋
+    channels:
+      team:
+        open_chat: enter
+        send_key: enter
+        prefix: ""
+        suffix: ""
+      all:
+        open_chat: enter
+        send_key: enter
+        prefix: ""
+        suffix: ""
+
+  generic:
+    # 通用 Enter 游戏；作为未匹配窗口时的默认回退。
+    window_titles: []
+    channels:
+      team:
+        open_chat: enter
+        send_key: enter
+        prefix: ""
+        suffix: ""
+      all:
+        open_chat: enter
+        send_key: enter
+        # 对使用 /all 命令的游戏，可设为 "/all "，并把 open_chat 改为 enter。
+        prefix: ""
+        suffix: ""
+
+# 本地字面量替换，长键优先；不执行正则。
+replacements:
+  盲森: 盲僧
+  瑞文: 锐雯
+  对面没山: 对面没闪
