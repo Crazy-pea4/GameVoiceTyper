@@ -30,10 +30,12 @@ asr:
   final_result_timeout_seconds: 5.0
 
 hotkeys:
-  # 鼠标侧键 X2（前进）= 队内；X1（后退）= 全体。
+  # 默认只启用鼠标前侧键 X2（前进）；all: null 表示 X1 不触发。
+  # 如需恢复全体频道，可将 all 改为 x1。
   team: x2
-  all: x1
-  min_hold_seconds: 0.3
+  all: null
+  # 按住满 2 秒才开始录音；提前松开会静默取消，不启动麦克风和云端识别。
+  hold_to_start_seconds: 2.0
 
 macro:
   key_hold_ms: [10, 20]
@@ -91,7 +93,7 @@ games:
 
   overwatch:
     # 单一路径实验适配：不选择、不切换聊天频道。
-    # X2 与 X1 均只执行 Enter -> Ctrl+V -> Enter。
+    # 默认仅 X2 触发，只执行 Enter -> Ctrl+V -> Enter；手动启用 X1 后同效。
     window_titles:
       - Overwatch
       - 守望先锋

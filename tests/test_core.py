@@ -7,6 +7,7 @@ from pathlib import Path
 from unittest.mock import patch
 
 import main as entrypoint
+from core.audio_cue import AudioCue
 from core.config import load_config
 from core.input_injector import InputInjectionError, InputInjector
 from core.text_processor import apply_replacements
@@ -23,7 +24,9 @@ class ConfigAndWindowTests(unittest.TestCase):
         self.assertEqual(config["audio"]["sample_rate"], 16000)
         self.assertEqual(config["audio"]["chunk_ms"], 50)
         self.assertEqual(config["hotkeys"]["team"], "x2")
-        self.assertEqual(config["hotkeys"]["all"], "x1")
+        self.assertIsNone(config["hotkeys"]["all"])
+        self.assertEqual(config["hotkeys"]["hold_to_start_seconds"], 2.0)
+        self.assertGreater(AudioCue.CUES["start"][1][0], AudioCue.CUES["start"][0][0])
         self.assertEqual(config["games"]["cs2"]["channels"]["team"]["open_chat"], "u")
         overwatch = config["games"]["overwatch"]["channels"]
         for channel in ("team", "all"):
@@ -173,6 +176,7 @@ class PushToTalkStateTests(unittest.TestCase):
         app = entrypoint.GameVoiceTyper.__new__(entrypoint.GameVoiceTyper)
         app._session_lock = threading.Lock()
         app._stopping = threading.Event()
+        app._paused = threading.Event()
         app._cues = FakeCues()
         app._session = entrypoint.VoiceSession(
             session_id=1,
@@ -182,22 +186,48 @@ class PushToTalkStateTests(unittest.TestCase):
         )
         return app
 
-    def test_short_press_is_discarded(self) -> None:
+    def test_early_release_is_silently_discarded(self) -> None:
         app = self._app_at(time.monotonic())
         with patch.object(entrypoint.mouse, "Button", FakeWindowsButtons):
             app._on_click(0, 0, FakeWindowsButtons.x2, False)
         self.assertTrue(app._session.discard.is_set())
         self.assertTrue(app._session.released.is_set())
-        self.assertIn("cancel", app._cues.names)
+        self.assertFalse(app._session.recording_started.is_set())
+        self.assertEqual(app._cues.names, [])
 
     def test_release_uses_press_time_hotkey_snapshot(self) -> None:
         app = self._app_at(time.monotonic() - 0.5)
+        app._session.recording_started.set()
+        app._session.recording_started_at = time.monotonic()
         # No current app config is needed for release. This models a reload that
         # swapped X1/X2 while X2 was still held.
         with patch.object(entrypoint.mouse, "Button", FakeWindowsButtons):
             app._on_click(0, 0, FakeWindowsButtons.x2, False)
         self.assertTrue(app._session.released.is_set())
         self.assertFalse(app._session.discard.is_set())
+
+    def test_x1_is_disabled_by_default(self) -> None:
+        app = self._app_at(time.monotonic())
+        config = app._session.config
+        with patch.object(entrypoint.mouse, "Button", FakeWindowsButtons):
+            self.assertEqual(app._channel_for_button(FakeWindowsButtons.x2, config), "team")
+            self.assertIsNone(app._channel_for_button(FakeWindowsButtons.x1, config))
+
+    def test_cancelled_wait_does_not_play_start_cue(self) -> None:
+        app = self._app_at(time.monotonic())
+        app._session.config["hotkeys"]["hold_to_start_seconds"] = 0.0
+        app._session.released.set()
+        app._session.discard.set()
+        self.assertFalse(app._wait_until_recording_start(app._session))
+        self.assertEqual(app._cues.names, [])
+
+    def test_elapsed_wait_starts_recording_and_cue(self) -> None:
+        app = self._app_at(time.monotonic())
+        app._session.config["hotkeys"]["hold_to_start_seconds"] = 0.0
+        self.assertTrue(app._wait_until_recording_start(app._session))
+        self.assertTrue(app._session.recording_started.is_set())
+        self.assertIsNotNone(app._session.recording_started_at)
+        self.assertEqual(app._cues.names, ["start"])
 
 
 class FakeRecognition:

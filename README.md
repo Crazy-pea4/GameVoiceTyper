@@ -6,10 +6,12 @@
 
 ## 功能
 
-- X2（鼠标前进键）触发队内频道，X1（后退键）触发全体频道。
+- 默认仅启用 X2（鼠标前侧/前进键）；X1 默认不触发。
+- 按住 X2 满 **2 秒**才开始录音，松开立即结束；提前松开会静默取消。
+- 开始录音时播放两声上行的“噔叮～”提示音。
 - 16kHz、16bit、单声道 PCM，50ms 分片，边采集边推流。
 - 建连期间先缓冲音频，连接成功后立即补发，减少句首漏字。
-- 按住不足 0.3 秒自动丢弃；最长录音 30 秒。
+- 最长录音 30 秒，从真正开始录音时计时。
 - 使用整段 `Ctrl+V` 上屏，不逐字模拟中文输入。
 - 上屏前备份原剪贴板文本，完成后在 `finally` 中恢复。
 - 键程 10–20ms、步骤间隔 35–75ms，全部使用 `random.uniform` 抖动。
@@ -26,7 +28,9 @@
 | 守望先锋（实验） | `Overwatch` / `守望先锋` | `Enter` | `Enter`（同一路径） |
 | generic | 未匹配窗口的回退 | `Enter` | `Enter` |
 
-《守望先锋》当前只提供单一路径实验适配：X2 与 X1 均只执行 `Enter → Ctrl+V → Enter`，不选择或切换聊天频道，也不添加任何命令前缀。发送目标完全取决于游戏当前聊天频道，请先在训练靶场或自定义房间测试。
+《守望先锋》当前只提供单一路径实验适配：只执行 `Enter → Ctrl+V → Enter`，不选择或切换聊天频道，也不添加任何命令前缀。默认仅 X2 触发；手动启用 X1 后两个侧键同效。发送目标完全取决于游戏当前聊天频道，请先在训练靶场或自定义房间测试。
+
+表中“全体”映射需将 `hotkeys.all` 从 `null` 改为 `x1` 后才会启用；默认只有 X2 的队内/主路径触发。
 
 请以游戏内实际聊天键位为准修改 `config.yaml`。对于 `/all` 命令式游戏，可设置 `prefix: "/all "`，程序会把前缀与识别文本一起写入剪贴板，而不是逐字输入。
 
@@ -63,11 +67,12 @@ python main.py
 ### 3. 使用
 
 1. 保持工具运行，托盘出现麦克风图标。
-2. 切到游戏，按住 X2 说队内消息，或按住 X1 说全体消息。
-3. 至少按住 0.3 秒，听到开始音后说话，松键等待识别和自动发送。
-4. 一次只处理一段语音；上一段仍在识别或上屏时，新按下事件会被忽略。
+2. 切到游戏，持续按住鼠标前侧键 X2，等待期间不会录音。
+3. 按住满 2 秒，听到“噔叮～”后开始说话，并继续按住侧键。
+4. 松开 X2 立即结束录音，等待识别和自动发送。
+5. 一次只处理一段语音；上一段仍在识别或上屏时，新按下事件会被忽略。
 
-提示音：开始为一声高音，成功为两声上行音，失败为一声低音，短按丢弃为一声短中音。日志不会默认打印完整识别文本。
+提示音：开始录音为两声上行“噔叮～”，成功为两声较高上行音，失败为一声低音。未满 2 秒就松开时静默取消，不播放开始音。日志不会默认打印完整识别文本。X1 默认禁用，可在 `hotkeys.all` 设置为 `x1` 后启用。
 
 托盘菜单：
 
@@ -100,7 +105,7 @@ Windows 的 UIPI/完整性级别可能阻止普通权限进程向管理员权限
 
 - `audio.device: null` 使用系统默认输入设备；也可填写 `sounddevice` 的设备序号。
 - `replacements` 是本地字面量替换词典，长键优先，不执行正则。
-- 如果按键无反应，确认鼠标确实产生 X1/X2、工具未暂停，并查看控制台日志。
+- 如果按键无反应，确认鼠标确实产生 X2、工具未暂停，并查看控制台日志；使用 X1 时需先在配置中启用。
 - 如果能识别但游戏无文字，优先检查管理员权限、前台标题和聊天键映射。
 - 如果浏览器或聊天软件误触发 generic，请把 `restrict_to_known_games` 改为 `true`。
 - 剪贴板保护基于 `pyperclip`，只保证文本内容；不要在上屏期间手动操作剪贴板，图片等非文本格式不在 MVP 的备份范围内。
@@ -162,13 +167,14 @@ Cloud recognition still consumes network/API quota and some local audio/CPU reso
 
 ## Controls and defaults
 
-- **X2 / mouse Forward:** team chat.
-- **X1 / mouse Back:** all chat.
-- Holds shorter than **0.3 seconds** are discarded. Maximum recording length is 30 seconds.
+- **X2 / mouse Forward:** the only enabled trigger by default. Hold it for **2 seconds** before recording starts, then keep holding while speaking.
+- **X1 / mouse Back:** disabled by default (`hotkeys.all: null`). Set it to `x1` to enable the secondary/all-chat action.
+- Releasing before two seconds silently cancels without opening the microphone or cloud session. Releasing after the start cue ends recording. Maximum recording length is 30 seconds from the actual recording start.
+- The recording-start cue is a two-note rising “deng-ding” sound.
 - League of Legends: `Enter` team, `Shift+Enter` all.
 - CS2: `U` team, `Y` all.
 - Dota 2: `Enter` team, `Shift+Enter` all.
-- Overwatch (experimental): both side buttons use only `Enter → Ctrl+V → Enter`; no channel selection, channel switching, or command prefix.
+- Overwatch (experimental): only `Enter → Ctrl+V → Enter`; no channel selection, channel switching, or command prefix. X2 is enabled by default; X1 behaves the same if enabled.
 - Generic fallback: `Enter` for both channels. Use `prefix: "/all "` for command-style all chat.
 - Only one utterance is processed at a time.
 

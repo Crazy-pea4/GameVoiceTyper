@@ -46,6 +46,8 @@ class VoiceSession:
     config: dict
     released: threading.Event = field(default_factory=threading.Event)
     discard: threading.Event = field(default_factory=threading.Event)
+    recording_started: threading.Event = field(default_factory=threading.Event)
+    recording_started_at: float | None = None
     thread: threading.Thread | None = None
 
 
@@ -77,7 +79,10 @@ class GameVoiceTyper:
 
     def _channel_for_button(self, button: mouse.Button, config: dict) -> str | None:
         for channel in ("team", "all"):
-            configured_name = str(config["hotkeys"][channel]).lower()
+            configured_value = config["hotkeys"].get(channel)
+            if configured_value is None:
+                continue
+            configured_name = str(configured_value).lower()
             configured_button = getattr(mouse.Button, configured_name, None)
             if configured_button is not None and button == configured_button:
                 return channel
@@ -131,8 +136,8 @@ class GameVoiceTyper:
             session.thread = worker
             self._session = session
             worker.start()
-        self._cues.play("start")
-        logger.info("开始录音，频道=%s", channel)
+        delay = float(config["hotkeys"].get("hold_to_start_seconds", 2.0))
+        logger.info("侧键已按下，按住 %.1f 秒后开始录音，频道=%s", delay, channel)
 
     def _release_session(self, channel: str) -> None:
         with self._session_lock:
@@ -140,16 +145,37 @@ class GameVoiceTyper:
             if session is None or session.channel != channel or session.released.is_set():
                 return
             held_seconds = time.monotonic() - session.pressed_at
-            minimum = float(session.config["hotkeys"].get("min_hold_seconds", 0.3))
-            if held_seconds < minimum:
-                # Set discard before released so the worker can never win this race.
+            session.released.set()
+            if not session.recording_started.is_set():
+                # Cancel while still waiting; no microphone or cloud session was started.
                 session.discard.set()
-                session.released.set()
-                self._cues.play("cancel")
-                logger.info("短按 %.3fs < %.3fs，整段丢弃", held_seconds, minimum)
+                logger.info("未达到开始录音的按住时长，已取消，按键时长 %.3fs", held_seconds)
             else:
-                session.released.set()
-                logger.info("结束录音，按键时长 %.3fs", held_seconds)
+                logger.info("结束录音，按键总时长 %.3fs", held_seconds)
+
+    def _wait_until_recording_start(self, session: VoiceSession) -> bool:
+        """Wait without opening audio/network resources, then atomically start or cancel."""
+        delay = float(session.config["hotkeys"].get("hold_to_start_seconds", 2.0))
+        if session.released.wait(timeout=delay):
+            return False
+
+        # The same lock is used by release, so early release and recording start
+        # cannot both win. The maximum recording duration starts here, not at key-down.
+        with self._session_lock:
+            if (
+                session.discard.is_set()
+                or session.released.is_set()
+                or self._stopping.is_set()
+                or self.is_paused
+                or self._session is not session
+            ):
+                return False
+            session.recording_started.set()
+            session.recording_started_at = time.monotonic()
+
+        self._cues.play("start")
+        logger.info("开始录音，频道=%s", session.channel)
+        return True
 
     def _run_session(self, session: VoiceSession) -> None:
         provider = None
@@ -167,6 +193,11 @@ class GameVoiceTyper:
                 logger.warning("音频缓冲队列已满，丢弃一个分片")
 
         try:
+            if not self._wait_until_recording_start(session):
+                return
+            if session.released.is_set():
+                return
+
             provider = create_provider(session.config)
             audio_config = session.config["audio"]
             sample_rate = int(audio_config["sample_rate"])
@@ -199,6 +230,9 @@ class GameVoiceTyper:
             if session.discard.is_set() or self._stopping.is_set():
                 return
             if sent_chunks == 0:
+                if session.released.is_set():
+                    logger.info("没有采集到音频分片，取消本次发送")
+                    return
                 logger.warning("没有采集到音频分片")
                 self._cues.play("error")
                 return
@@ -260,7 +294,8 @@ class GameVoiceTyper:
         while True:
             if session.discard.is_set() or self._stopping.is_set():
                 return sent_chunks
-            if not session.released.is_set() and time.monotonic() - session.pressed_at >= maximum:
+            started_at = session.recording_started_at or session.pressed_at
+            if not session.released.is_set() and time.monotonic() - started_at >= maximum:
                 session.released.set()
                 logger.info("达到最长录音时间 %.1fs，自动结束", maximum)
 
@@ -396,7 +431,13 @@ def main() -> int:
 
     signal.signal(signal.SIGINT, handle_signal)
     signal.signal(signal.SIGTERM, handle_signal)
-    logger.info("GameVoiceTyper 已启动：X2=队内，X1=全体；按住至少 0.3 秒")
+    hotkey_button = str(config["hotkeys"].get("team", "x2")).upper()
+    start_delay = float(config["hotkeys"].get("hold_to_start_seconds", 2.0))
+    logger.info(
+        "GameVoiceTyper 已启动：按住 %s %.1f 秒开始录音，松开结束",
+        hotkey_button,
+        start_delay,
+    )
     app.run()
     return 0
 

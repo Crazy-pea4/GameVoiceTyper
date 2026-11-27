@@ -65,12 +65,15 @@ def validate_config(config: dict) -> None:
     _mapping(asr.get("parameters", {}), "asr.parameters")
 
     team_key = str(hotkeys.get("team", "")).lower()
-    all_key = str(hotkeys.get("all", "")).lower()
-    if team_key not in {"x1", "x2"} or all_key not in {"x1", "x2"}:
-        raise ConfigError("hotkeys.team/all 只能绑定 x1 或 x2")
-    if team_key == all_key:
+    all_value = hotkeys.get("all")
+    all_key = str(all_value).lower() if all_value is not None else None
+    if team_key not in {"x1", "x2"}:
+        raise ConfigError("hotkeys.team 只能绑定 x1 或 x2")
+    if all_key is not None and all_key not in {"x1", "x2"}:
+        raise ConfigError("hotkeys.all 只能绑定 x1、x2，或设为 null 禁用")
+    if all_key is not None and team_key == all_key:
         raise ConfigError("队内与全体频道不能绑定同一侧键")
-    _number(hotkeys.get("min_hold_seconds"), "hotkeys.min_hold_seconds", 0.0)
+    _number(hotkeys.get("hold_to_start_seconds", 2.0), "hotkeys.hold_to_start_seconds", 0.0)
 
     _delay_range(macro.get("key_hold_ms"), "macro.key_hold_ms")
     _delay_range(macro.get("step_delay_ms"), "macro.step_delay_ms")

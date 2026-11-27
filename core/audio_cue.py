@@ -18,7 +18,8 @@ class AudioCue:
     """Serialize short beeps on one daemon thread; never block mouse callbacks."""
 
     CUES = {
-        "start": ((880, 70),),
+        # "Deng-ding": two rising notes, played only when recording really starts.
+        "start": ((523, 80), (784, 120)),
         "success": ((1175, 55), (1568, 75)),
         "error": ((220, 180),),
         "cancel": ((520, 55),),
