@@ -1,4 +1,4 @@
-"""GameVoiceTyper Windows entry point: push-to-talk, ASR, tray, and chat injection."""
+"""GameVoiceTyper Windows entry point: push-to-talk, ASR, GUI/tray, chat injection."""
 
 from __future__ import annotations
 
@@ -9,22 +9,24 @@ import itertools
 import logging
 import os
 import queue
+import shutil
 import signal
 import sys
 import threading
 import time
 from dataclasses import dataclass, field
 from pathlib import Path
+from typing import Callable
 
-import pystray
 import sounddevice as sd
-from PIL import Image, ImageDraw
 from pynput import mouse
 
 from core.audio_cue import AudioCue
 from core.config import ConfigError, load_config
 from core.input_injector import InputInjector
+from core.logging_setup import log_directory, setup_logging
 from core.text_processor import apply_replacements
+from core.tray import create_tray
 from core.window_detector import detect_game, get_foreground_window_title
 from providers import create_provider
 
@@ -62,7 +64,8 @@ class GameVoiceTyper:
         self._paused = threading.Event()
         self._stopping = threading.Event()
         self._shutdown_done = threading.Event()
-        self._icon: pystray.Icon | None = None
+        self._icon = None
+        self._status_listener: Callable[[str], None] | None = None
         self._cues = AudioCue()
         self._injector = InputInjector()
 
@@ -72,6 +75,29 @@ class GameVoiceTyper:
     @property
     def is_paused(self) -> bool:
         return self._paused.is_set()
+
+    @property
+    def config(self) -> dict:
+        return self._config_snapshot()
+
+    def set_status_listener(self, listener: Callable[[str], None] | None) -> None:
+        """The GUI registers a thread-safe sink; called from worker threads."""
+        self._status_listener = listener
+
+    def set_tray_icon(self, icon) -> None:
+        self._icon = icon
+
+    def play_cue(self, name: str) -> None:
+        self._cues.play(name)
+
+    def _notify(self, text: str) -> None:
+        listener = getattr(self, "_status_listener", None)
+        if listener is None:
+            return
+        try:
+            listener(text)
+        except Exception:
+            logger.debug("状态回调失败", exc_info=True)
 
     def _config_snapshot(self) -> dict:
         with self._config_lock:
@@ -138,6 +164,7 @@ class GameVoiceTyper:
             worker.start()
         delay = float(config["hotkeys"].get("hold_to_start_seconds", 2.0))
         logger.info("侧键已按下，按住 %.1f 秒后开始录音，频道=%s", delay, channel)
+        self._notify(f"已按住，保持 {delay:.1f} 秒后开始录音…")
 
     def _release_session(self, channel: str) -> None:
         with self._session_lock:
@@ -150,8 +177,10 @@ class GameVoiceTyper:
                 # Cancel while still waiting; no microphone or cloud session was started.
                 session.discard.set()
                 logger.info("未达到开始录音的按住时长，已取消，按键时长 %.3fs", held_seconds)
+                self._notify("已取消：按住时间不足")
             else:
                 logger.info("结束录音，按键总时长 %.3fs", held_seconds)
+                self._notify("识别中…")
 
     def _wait_until_recording_start(self, session: VoiceSession) -> bool:
         """Wait without opening audio/network resources, then atomically start or cancel."""
@@ -175,6 +204,7 @@ class GameVoiceTyper:
 
         self._cues.play("start")
         logger.info("开始录音，频道=%s", session.channel)
+        self._notify("录音中，松开结束")
         return True
 
     def _run_session(self, session: VoiceSession) -> None:
@@ -235,6 +265,7 @@ class GameVoiceTyper:
                     return
                 logger.warning("没有采集到音频分片")
                 self._cues.play("error")
+                self._notify("没有采集到声音")
                 return
 
             text = provider.stop()
@@ -245,6 +276,7 @@ class GameVoiceTyper:
             if not text:
                 logger.info("识别结果为空，不执行上屏")
                 self._cues.play("error")
+                self._notify("没听清，未发送")
                 return
 
             window_title = get_foreground_window_title()
@@ -257,6 +289,7 @@ class GameVoiceTyper:
             if game is None or game_name is None:
                 logger.warning("前台窗口不在允许列表中，取消上屏: %r", window_title)
                 self._cues.play("error")
+                self._notify("当前窗口不在允许列表，未发送")
                 return
 
             chat_config = game["channels"][session.channel]
@@ -271,10 +304,12 @@ class GameVoiceTyper:
                 metrics,
             )
             self._cues.play("success")
+            self._notify(f"已发送 · {len(text)} 字")
         except Exception as exc:
             if not session.discard.is_set() and not self._stopping.is_set():
                 logger.error("语音会话失败: %s", exc, exc_info=True)
                 self._cues.play("error")
+                self._notify("识别或上屏失败，详见日志")
         finally:
             if stream is not None:
                 try:
@@ -308,16 +343,6 @@ class GameVoiceTyper:
 
             provider.send_audio_frame(pcm_data)
             sent_chunks += 1
-
-    @staticmethod
-    def _tray_icon_image() -> Image.Image:
-        image = Image.new("RGBA", (64, 64), (24, 32, 44, 255))
-        draw = ImageDraw.Draw(image)
-        draw.rounded_rectangle((23, 9, 41, 39), radius=9, fill=(74, 194, 255, 255))
-        draw.arc((16, 24, 48, 51), start=0, end=180, fill=(240, 248, 255, 255), width=4)
-        draw.line((32, 49, 32, 57), fill=(240, 248, 255, 255), width=4)
-        draw.line((22, 57, 42, 57), fill=(240, 248, 255, 255), width=4)
-        return image
 
     def _refresh_tray(self) -> None:
         if self._icon is not None:
@@ -355,16 +380,16 @@ class GameVoiceTyper:
         logger.info("配置已重载；当前会话不受影响，新配置从下次按键生效")
         return True
 
-    def run(self) -> None:
+    def start(self) -> None:
+        """Begin listening only; the caller owns the tray icon and event loop."""
         self._mouse_listener.start()
-        menu = pystray.Menu(
-            pystray.MenuItem(lambda _item: "恢复监听" if self.is_paused else "暂停监听", self.toggle_pause),
-            pystray.MenuItem("重载 config.yaml", self.reload_config),
-            pystray.MenuItem("退出", self.shutdown),
-        )
-        self._icon = pystray.Icon("GameVoiceTyper", self._tray_icon_image(), "GameVoiceTyper - 监听中", menu)
+
+    def run(self) -> None:
+        """Headless mode: this thread becomes the tray message loop."""
+        self.start()
+        icon = create_tray(self, self._config_path, log_path=log_directory(self._config_path.parent) / "GameVoiceTyper.log")
         try:
-            self._icon.run()
+            icon.run()
         finally:
             self.shutdown()
 
@@ -398,39 +423,86 @@ def _is_windows_admin() -> bool:
         return False
 
 
+def _resolve_config_path(explicit: Path | None) -> Path:
+    """One-file builds carry a default config.yaml that is copied beside the exe."""
+    if explicit is not None:
+        return explicit.expanduser().resolve()
+
+    preferred = application_dir() / "config.yaml"
+    if preferred.exists():
+        return preferred
+
+    bundled = Path(getattr(sys, "_MEIPASS", application_dir())) / "config.yaml"
+    if not bundled.exists():
+        return preferred
+    for target in (
+        preferred,
+        Path(os.environ.get("LOCALAPPDATA") or Path.home()) / "GameVoiceTyper" / "config.yaml",
+    ):
+        try:
+            target.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copy2(bundled, target)
+            return target
+        except OSError:
+            continue
+    return preferred
+
+
+def _show_error_dialog(title: str, message: str) -> None:
+    try:
+        import tkinter as tk
+        from tkinter import messagebox
+
+        root = tk.Tk()
+        root.withdraw()
+        messagebox.showerror(title, message)
+        root.destroy()
+    except Exception:
+        logger.debug("无法显示错误对话框", exc_info=True)
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description="游戏内低延迟语音转文字工具（Windows）")
-    parser.add_argument("--config", type=Path, default=application_dir() / "config.yaml")
+    parser.add_argument("--config", type=Path, default=None)
     parser.add_argument("--log-level", default="INFO", choices=["DEBUG", "INFO", "WARNING", "ERROR"])
+    parser.add_argument("--headless", action="store_true", help="不显示设置窗口，只保留托盘图标")
+    parser.add_argument("--minimized", action="store_true", help="启动后直接最小化到托盘")
     args = parser.parse_args()
 
-    logging.basicConfig(
-        level=getattr(logging, args.log_level),
-        format="%(asctime)s %(levelname)s %(threadName)s %(name)s: %(message)s",
-    )
     if os.name != "nt":
-        logger.error("GameVoiceTyper 仅支持 Windows 10/11")
+        print("GameVoiceTyper 仅支持 Windows 10/11（当前系统不是 Windows）。", file=sys.stderr)
         return 1
+
+    config_path = _resolve_config_path(args.config)
+    gui_module = None
+    if not args.headless:
+        try:
+            import gui as gui_module  # noqa: F401  (import here so headless never needs Tk)
+        except Exception:
+            logger.warning("图形界面不可用，回退到托盘模式", exc_info=True)
+            gui_module = None
+
+    setup_logging(
+        getattr(logging, args.log_level),
+        log_directory(config_path.parent),
+        queue_sink=gui_module.LOG_QUEUE if gui_module is not None else None,
+    )
+
+    try:
+        app = GameVoiceTyper(config_path)
+    except ConfigError as exc:
+        logger.error("启动失败: %s", exc)
+        _show_error_dialog("GameVoiceTyper 启动失败", f"{exc}\n\n配置文件：{config_path}")
+        return 2
+
+    config = app.config
+    api_key_env = str(config["asr"].get("api_key_env", "DASHSCOPE_API_KEY"))
+    if not os.getenv(api_key_env) and not config["asr"].get("api_key"):
+        logger.warning("尚未配置百炼 API Key；请在设置窗口中填写，否则无法识别")
 
     if not _is_windows_admin():
         logger.info("当前不是管理员权限；若游戏以管理员运行，本工具也必须以管理员身份重启")
 
-    try:
-        app = GameVoiceTyper(args.config.expanduser().resolve())
-    except ConfigError as exc:
-        logger.error("启动失败: %s", exc)
-        return 2
-
-    config = app._config_snapshot()
-    api_key_env = str(config["asr"].get("api_key_env", "DASHSCOPE_API_KEY"))
-    if not os.getenv(api_key_env) and not config["asr"].get("api_key"):
-        logger.warning("尚未设置 %s；首次按下侧键时会报配置错误", api_key_env)
-
-    def handle_signal(_signum, _frame) -> None:
-        app.shutdown()
-
-    signal.signal(signal.SIGINT, handle_signal)
-    signal.signal(signal.SIGTERM, handle_signal)
     hotkey_button = str(config["hotkeys"].get("team", "x2")).upper()
     start_delay = float(config["hotkeys"].get("hold_to_start_seconds", 2.0))
     logger.info(
@@ -438,6 +510,23 @@ def main() -> int:
         hotkey_button,
         start_delay,
     )
+
+    def handle_signal(_signum, _frame) -> None:
+        app.shutdown()
+
+    try:
+        signal.signal(signal.SIGINT, handle_signal)
+        signal.signal(signal.SIGTERM, handle_signal)
+    except (ValueError, OSError):
+        logger.debug("无法注册信号处理器", exc_info=True)
+
+    if gui_module is not None:
+        app.start()
+        try:
+            return gui_module.launch(app, config_path, start_hidden=args.minimized)
+        finally:
+            app.shutdown()
+
     app.run()
     return 0
 

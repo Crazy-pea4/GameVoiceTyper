@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import tempfile
 import threading
 import time
 import unittest
@@ -8,7 +9,14 @@ from unittest.mock import patch
 
 import main as entrypoint
 from core.audio_cue import AudioCue
-from core.config import load_config
+from core.config import (
+    ConfigError,
+    load_api_key,
+    load_config,
+    save_api_key,
+    save_config,
+    validate_config,
+)
 from core.input_injector import InputInjectionError, InputInjector
 from core.text_processor import apply_replacements
 from core.window_detector import detect_game
@@ -16,6 +24,49 @@ from providers.aliyun_asr import AliyunASRProvider, RecognitionAccumulator
 from providers.base import ASRError
 
 PROJECT_ROOT = Path(__file__).resolve().parents[1]
+
+
+class ConfigPersistenceTests(unittest.TestCase):
+    def _temp_config(self, directory: str) -> Path:
+        path = Path(directory) / "config.yaml"
+        path.write_text((PROJECT_ROOT / "config.yaml").read_text(encoding="utf-8"), encoding="utf-8")
+        return path
+
+    def test_save_and_reload_round_trip(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            path = self._temp_config(directory)
+            config = load_config(path)
+            config["hotkeys"]["team"] = "middle"
+            config["hotkeys"]["all"] = "x1"
+            config["hotkeys"]["hold_to_start_seconds"] = 1.5
+            save_config(config, path)
+
+            reloaded = load_config(path)
+            self.assertEqual(reloaded["hotkeys"]["team"], "middle")
+            self.assertEqual(reloaded["hotkeys"]["all"], "x1")
+            self.assertEqual(reloaded["hotkeys"]["hold_to_start_seconds"], 1.5)
+            self.assertEqual(reloaded["games"]["overwatch"]["channels"]["team"]["open_chat"], "enter")
+            self.assertTrue(path.with_suffix(".yaml.bak").exists())
+            self.assertIn("hotkeys:", path.read_text(encoding="utf-8"))
+
+    def test_api_key_lives_in_secrets_file(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            path = self._temp_config(directory)
+            save_config(load_config(path), path)
+            save_api_key(path, "sk-test-123")
+            self.assertNotIn("sk-test-123", path.read_text(encoding="utf-8"))
+            self.assertEqual(load_api_key(path), "sk-test-123")
+            self.assertEqual(load_config(path)["asr"]["api_key"], "sk-test-123")
+
+            save_api_key(path, "")
+            self.assertFalse((Path(directory) / "secrets.yaml").exists())
+            self.assertEqual(load_config(path)["asr"]["api_key"], "")
+
+    def test_duplicate_hotkey_binding_is_rejected(self) -> None:
+        config = load_config(PROJECT_ROOT / "config.yaml")
+        config["hotkeys"]["all"] = "x2"
+        with self.assertRaises(ConfigError):
+            validate_config(config)
 
 
 class ConfigAndWindowTests(unittest.TestCase):

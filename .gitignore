@@ -5,7 +5,12 @@ __pycache__/
 build/
 dist/
 *.spec
+!GameVoiceTyper.spec
 *.log
+logs/
+secrets.yaml
 config.local.yaml
+config.yaml.bak
+config.yaml.tmp
 .env
 .DS_Store
